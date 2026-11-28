@@ -1,4 +1,8 @@
-# skkls.el
+<p align="center"><img src="docs/assets/banner.png" alt="skkls.el: Japanese SKK input for Emacs through a language server" width="880"></p>
+<p align="center"><strong>Japanese SKK input for Emacs through a language server</strong></p>
+<p align="center"><a href="https://elispore.conao3.com/?q=repo:conao3/skkls.el"><img src="https://img.shields.io/static/v1?label=elispore&message=skkls.el&color=c96442" alt="Elispore"></a> <a href="skkls.el"><img src="https://img.shields.io/badge/Emacs-29.1%2B-7F5AB6" alt="Emacs 29.1+"></a> <a href="https://github.com/conao3/skkls.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/skkls.el?style=flat" alt="GitHub stars"></a></p>
+<p align="center"><a href="#installation">Install</a> | <a href="#usage">Usage</a> | <a href="#license">License</a></p>
+<h1>skkls.el</h1>
 
 An Emacs client for [skkls](https://github.com/conao3/skkls), bringing SKK-style Japanese input to modern Emacs through the Language Server Protocol.
 
