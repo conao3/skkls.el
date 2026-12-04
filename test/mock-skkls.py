@@ -48,7 +48,7 @@ while header := requests.readline():
         elif key == "|":
             result = []
         elif key == "^":
-            result = [insert("partial"), {"command": "invalid", "arguments": []}]
+            result = [delete(1), insert("partial"), {"command": "invalid", "arguments": []}]
     else:
         continue
     body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result},

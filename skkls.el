@@ -106,25 +106,28 @@
   "Apply server ACTIONS as one edit, allowing deletions back to START."
   (unless (or (vectorp actions) (listp actions))
     (error "Invalid SKK action list"))
-  (atomic-change-group
-    (mapc
-     (lambda (action)
-       (let* ((command (plist-get action :command))
-              (arguments (plist-get action :arguments))
-              (value (and (vectorp arguments)
-                          (= (length arguments) 1)
-                          (aref arguments 0))))
-         (pcase command
-           ("insert"
-            (unless (stringp value)
-              (error "Invalid SKK insert action"))
-            (insert value))
-           ("delete-backward"
-            (unless (and (natnump value) (<= value (- (point) start)))
-              (error "Invalid SKK backward deletion"))
-            (delete-char (- value)))
-           (_ (error "Unknown SKK action: %S" command)))))
-     actions)))
+  (goto-char
+   (save-excursion
+     (atomic-change-group
+       (mapc
+        (lambda (action)
+          (let* ((command (plist-get action :command))
+                 (arguments (plist-get action :arguments))
+                 (value (and (vectorp arguments)
+                             (= (length arguments) 1)
+                             (aref arguments 0))))
+            (pcase command
+              ("insert"
+               (unless (stringp value)
+                 (error "Invalid SKK insert action"))
+               (insert value))
+              ("delete-backward"
+               (unless (and (natnump value) (<= value (- (point) start)))
+                 (error "Invalid SKK backward deletion"))
+               (delete-char (- value)))
+              (_ (error "Unknown SKK action: %S" command)))))
+        actions)
+       (point)))))
 
 (defun skkls--input-key (key)
   "Send printable KEY to the server and apply its response."
@@ -165,16 +168,6 @@
               (when (or (null connection) (eq connection skkls--connection))
                 (skkls--stop)))))))))
 
-(defun skkls-self-insert (arg)
-  "Send the last typed character to the SKK server ARG times."
-  (interactive "p")
-  (unless (characterp last-command-event)
-    (user-error "SKK input requires a character event"))
-  (when (> arg 0)
-    (barf-if-buffer-read-only)
-    (dotimes (_ arg)
-      (skkls--input-key (char-to-string last-command-event)))))
-
 (defun skkls--cancel-input ()
   "Discard the SKK session when quitting."
   (when (eq this-command 'keyboard-quit)
@@ -197,6 +190,27 @@
     (remove-hook 'change-major-mode-hook #'skkls--stop t)
     (remove-hook 'pre-command-hook #'skkls--cancel-input t)
     (skkls--stop)))
+
+(defun skkls-self-insert (arg)
+  "Send the last typed character to the SKK server ARG times."
+  (interactive "p")
+  (unless skkls-mode
+    (user-error "Enable skkls-mode before sending SKK input"))
+  (unless (characterp last-command-event)
+    (user-error "SKK input requires a character event"))
+  (when (> arg 0)
+    (barf-if-buffer-read-only)
+    (dotimes (_ arg)
+      (skkls--input-key (char-to-string last-command-event)))))
+
+(defun skkls-unload-function ()
+  "Disable SKK input in all buffers before unloading the package."
+  (dolist (buffer (buffer-list))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (when skkls-mode
+          (skkls-mode -1)))))
+  nil)
 
 (provide 'skkls)
 

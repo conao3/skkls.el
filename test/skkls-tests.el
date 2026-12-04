@@ -35,9 +35,11 @@
      (dolist (key '("?" "^"))
        (skkls-test--type "k")
        (let ((process skkls--process)
-             (connection skkls--connection))
+             (connection skkls--connection)
+             (cursor (point)))
          (should-error (skkls-test--type key))
          (should (equal (buffer-string) "untouchedk"))
+         (should (= (point) cursor))
          (should-not (process-live-p process))
          (should-not (buffer-live-p (process-buffer process)))
          (should-not (buffer-live-p (jsonrpc-stderr-buffer connection)))
@@ -174,5 +176,45 @@
              (should-not (buffer-live-p events))))
        (when (buffer-live-p buffer)
          (kill-buffer buffer))))))
+
+(ert-deftest skkls-test-unload-closes-all-sessions ()
+  (let ((first (generate-new-buffer " *skkls-unload-first*"))
+        (second (generate-new-buffer " *skkls-unload-second*"))
+        processes)
+    (unwind-protect
+        (progn
+          (skkls-test--with-server
+           (dolist (buffer (list first second))
+             (with-current-buffer buffer
+               (skkls-mode 1)
+               (skkls-test--type "k")
+               (push skkls--process processes))))
+          (unload-feature 'skkls t)
+          (dolist (process processes)
+            (should-not (process-live-p process)))
+          (require 'skkls)
+          (skkls-test--with-server
+           (with-current-buffer first
+             (should-not skkls-mode)
+             (skkls-mode 1)
+             (skkls-test--type "a")
+             (should (equal (buffer-string) "ka")))))
+      (require 'skkls)
+      (dolist (process processes)
+        (when (process-live-p process)
+          (delete-process process)))
+      (kill-buffer first)
+      (kill-buffer second))))
+
+(ert-deftest skkls-test-insertion-requires-active-mode ()
+  (skkls-test--with-server
+   (with-temp-buffer
+     (let ((last-command-event ?k))
+       (unwind-protect
+           (progn
+             (should-error (skkls-self-insert 1) :type 'user-error)
+             (should-not skkls--process)
+             (should (equal (buffer-string) "")))
+         (skkls--stop))))))
 
 ;;; skkls-tests.el ends here
