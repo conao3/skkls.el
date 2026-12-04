@@ -21,6 +21,8 @@ while header := requests.readline():
     request = json.loads(requests.read(length))
     method = request["method"]
     if method == "initialize":
+        if "--slow-initialize" in sys.argv:
+            time.sleep(1)
         result = {"capabilities": {"executeCommandProvider": {"commands": ["inputKey"]}}}
     elif method == "workspace/executeCommand":
         assert request["params"]["command"] == "inputKey"

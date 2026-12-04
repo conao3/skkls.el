@@ -217,4 +217,41 @@
              (should (equal (buffer-string) "")))
          (skkls--stop))))))
 
+(ert-deftest skkls-test-killing-buffer-during-request ()
+  (skkls-test--with-server
+   (let ((buffer (generate-new-buffer " *skkls-kill-during-request*")))
+     (unwind-protect
+         (with-current-buffer buffer
+           (skkls-mode 1)
+           (skkls-test--type "k")
+           (let* ((process skkls--process)
+                  (timer (run-at-time 0.05 nil #'kill-buffer buffer)))
+             (unwind-protect
+                 (should-error (skkls-test--type "~") :type 'user-error)
+               (cancel-timer timer))
+             (should-not (process-live-p process))
+             (should-not (buffer-live-p buffer))))
+       (when (buffer-live-p buffer)
+         (kill-buffer buffer))))))
+
+(ert-deftest skkls-test-changing-mode-during-initialization ()
+  (let ((skkls-server-command
+         (list "python3" skkls-test--server "--slow-initialize")))
+    (with-temp-buffer
+      (skkls-mode 1)
+      (let* ((buffer (current-buffer))
+             process
+             (timer (run-at-time 0.05 nil
+                                 (lambda ()
+                                   (with-current-buffer buffer
+                                     (setq process skkls--process)
+                                     (text-mode))))))
+        (unwind-protect
+            (should-error (skkls-test--type "k") :type 'user-error)
+          (cancel-timer timer))
+        (should process)
+        (should-not (process-live-p process))
+        (should (eq major-mode 'text-mode))
+        (should (equal (buffer-string) ""))))))
+
 ;;; skkls-tests.el ends here

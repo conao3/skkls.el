@@ -55,8 +55,24 @@
     (when (process-live-p process)
       (delete-process process))))
 
+(defun skkls--request (connection method params)
+  "Wait for a reply to METHOD with PARAMS on CONNECTION.
+Let process callbacks finish before returning or signaling an error."
+  (let (reply)
+    (jsonrpc-async-request
+     connection method params
+     :timeout skkls-request-timeout
+     :success-fn (lambda (result) (setq reply (cons t result)))
+     :error-fn (lambda (error) (setq reply (cons nil (plist-get error :message))))
+     :timeout-fn (lambda () (setq reply (cons nil "Request timed out"))))
+    (while (null reply)
+      (accept-process-output nil 0.01))
+    (if (car reply)
+        (cdr reply)
+      (user-error "SKK server: %s" (cdr reply)))))
+
 (defun skkls--connect ()
-  "Start and initialize an SKK session for the current buffer."
+  "Start an SKK connection for the current buffer."
   (unless (and (car skkls-server-command)
                (executable-find (car skkls-server-command)))
     (user-error "SKK server executable not found: %s" (car skkls-server-command)))
@@ -90,13 +106,7 @@
       (unless skkls--connection
         (skkls--stop)
         (when-let* ((buffer (get-buffer stderr)))
-          (kill-buffer buffer)))))
-  (jsonrpc-request skkls--connection :initialize
-                   (list :processId (emacs-pid) :rootUri nil
-                         :capabilities (make-hash-table))
-                   :timeout skkls-request-timeout)
-  (jsonrpc-notify skkls--connection :initialized (make-hash-table))
-  skkls--connection)
+          (kill-buffer buffer))))))
 
 (defun skkls--editor-context ()
   "Return the state that ties the SKK session to the current edit."
@@ -143,18 +153,23 @@
       (unwind-protect
           (condition-case err
               (progn
-                (setq connection (or skkls--connection (skkls--connect)))
+                (setq connection skkls--connection)
+                (unless connection
+                  (setq connection (skkls--connect))
+                  (skkls--request connection :initialize
+                                  (list :processId (emacs-pid) :rootUri nil
+                                        :capabilities (make-hash-table)))
+                  (jsonrpc-notify connection :initialized (make-hash-table)))
                 (let ((actions
-                       (jsonrpc-request connection :workspace/executeCommand
-                                        (list :command "inputKey" :arguments (vector key))
-                                        :timeout skkls-request-timeout)))
+                       (skkls--request connection :workspace/executeCommand
+                                       (list :command "inputKey" :arguments (vector key)))))
                   (unless (and (buffer-live-p buffer)
                                (or (null window)
                                    (and (window-live-p window)
                                         (eq (window-buffer window) buffer))))
                     (user-error "SKK input window or buffer closed"))
                   (with-current-buffer buffer
-                    (unless (and (eq connection skkls--connection)
+                    (unless (and (eq connection (bound-and-true-p skkls--connection))
                                  (equal context (skkls--editor-context)))
                       (user-error "SKK input context changed"))
                     (skkls--handle-actions actions start)
@@ -165,7 +180,7 @@
         (unless completed
           (when (buffer-live-p buffer)
             (with-current-buffer buffer
-              (when (or (null connection) (eq connection skkls--connection))
+              (when (and connection (eq connection (bound-and-true-p skkls--connection)))
                 (skkls--stop)))))))))
 
 (defun skkls--cancel-input ()
