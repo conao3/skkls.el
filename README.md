@@ -4,17 +4,12 @@
 <p align="center"><a href="#installation">Install</a> | <a href="#usage">Usage</a> | <a href="#license">License</a></p>
 <h1>skkls.el</h1>
 
-An Emacs client for [skkls](https://github.com/conao3/skkls), bringing SKK-style Japanese input to modern Emacs through the Language Server Protocol.
-
-## Overview
-
-skkls.el integrates with Eglot to provide SKK (Simple Kana to Kanji conversion) functionality via LSP. This approach offers a clean separation between the input method logic and the editor, making it easier to maintain and extend.
+An Emacs client for SKK input servers that implement the LSP `inputKey` command.
 
 ## Requirements
 
 - Emacs 29.1 or later
-- [skkls](https://github.com/conao3/skkls) server
-- Eglot (built into Emacs 29+)
+- An SKK language server that speaks LSP over standard I/O. The default executable is `skkls`.
 
 ## Installation
 
@@ -35,46 +30,23 @@ Clone this repository and add it to your load path:
   :require t)
 ```
 
-## Configuration
-
-### Eglot Setup
-
-Register skkls with Eglot for the modes where you want Japanese input:
-
-```elisp
-(add-to-list 'eglot-server-programs
-             '(text-mode . ("skkls")))
-```
-
-### Troubleshooting
-
-If you encounter errors with `track-changes-fetch`, you can apply this workaround:
-
-```elisp
-(leaf eglot
-  :preface
-  (defun my/advice--track-changes-fetch (f &rest args)
-    (when (car args)
-      (apply f args)))
-  :advice (:around track-changes-fetch my/advice--track-changes-fetch))
-```
-
 ## Usage
 
-Enable the minor mode in any buffer:
+Enable the minor mode with `M-x skkls-mode`. Type printable ASCII keys, including space, to send them to the server. The server determines how to convert input and select candidates. Each buffer starts its own session on the first printable key.
 
+When point, buffer text, or narrowing changes between requests, the next key starts a fresh session. `C-g` discards the session and leaves the text already inserted in the buffer. Disabling the mode, changing major modes, or killing the buffer closes the session.
+
+Set the command and its arguments with `M-x customize-option RET skkls-server-command`. For example:
+
+```elisp
+(setq skkls-server-command '("/path/to/skkls"))
 ```
-M-x skkls-mode
-```
 
-Once enabled, printable characters are sent to the skkls server for processing. The server handles kana conversion, kanji selection, and other SKK operations.
+The minor mode manages its connection independently of Eglot, so it can run alongside a programming-language server.
 
-## How It Works
+## Development
 
-1. When `skkls-mode` is active, key presses are intercepted
-2. Each key is sent to the skkls server via Eglot
-3. The server returns actions (insert text, delete characters, etc.)
-4. skkls.el executes these actions in the buffer
+Run `make check` with Emacs and Python 3 installed. The tests use a local mock server to exercise the JSON-RPC connection and buffer edits.
 
 ## License
 

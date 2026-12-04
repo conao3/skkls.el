@@ -3,6 +3,8 @@
 ;; Copyright (C) 2024  Naoya Yamashita
 
 ;; Author: Naoya Yamashita <conao3@gmail.com>
+;; Version: 0.1.0
+;; URL: https://github.com/conao3/skkls.el
 ;; Keywords: convenience
 ;; Package-Requires: ((emacs "29.1"))
 
@@ -21,50 +23,181 @@
 
 ;;; Commentary:
 
-;; Client for skkls
-
-;; If error occured track-changes-fetch, you can use this config.
-
-;;   (leaf eglot
-;;     :preface (defun my/advice--track-changes-fetch (f &rest args)
-;;                (when (car args)
-;;                  (apply f args)))
-;;     :advice (:around track-changes-fetch my/advice--track-changes-fetch))
+;; Enable `skkls-mode' to send printable keys to an SKK language server.
+;; Customize `skkls-server-command' to select the server executable.
 
 ;;; Code:
 
-(require 'cl-lib)
+(require 'jsonrpc)
 
-(defun skkls--handle-actions (actions)
-  (dolist (action (cl-coerce actions 'list))
-    (let ((command (plist-get action :command))
-          (arguments (plist-get action :arguments)))
-      (cond
-       ((string= command "insert")
-        (insert (aref arguments 0)))
-       ((string= command "delete-backward")
-        (delete-char (- (aref arguments 0))))))))
+(defgroup skkls nil
+  "SKK input through a language server."
+  :group 'leim)
+
+(defcustom skkls-server-command '("skkls")
+  "Program and arguments for the SKK language server over standard I/O."
+  :type '(cons (string :tag "Program") (repeat (string :tag "Argument"))))
+
+(defcustom skkls-request-timeout 2
+  "Seconds to wait for a reply from the SKK language server."
+  :type 'number)
+
+(defvar-local skkls--connection nil)
+(defvar-local skkls--process nil)
+(defvar-local skkls--context nil)
+
+(defun skkls--stop ()
+  "Close the SKK session for the current buffer."
+  (let ((process skkls--process))
+    (setq skkls--connection nil
+          skkls--process nil
+          skkls--context nil)
+    (when (process-live-p process)
+      (delete-process process))))
+
+(defun skkls--connect ()
+  "Start and initialize an SKK session for the current buffer."
+  (unless (and (car skkls-server-command)
+               (executable-find (car skkls-server-command)))
+    (user-error "SKK server executable not found: %s" (car skkls-server-command)))
+  (let* ((owner (current-buffer))
+         (name (make-temp-name "skkls-"))
+         (stderr (format "*%s stderr*" name)))
+    (unwind-protect
+        (setq skkls--connection
+              (apply
+               #'make-instance
+               'jsonrpc-process-connection
+               :name name
+               :notification-dispatcher #'ignore
+               :process (lambda ()
+                          (setq skkls--process
+                                (make-process :name name
+                                              :command skkls-server-command
+                                              :connection-type 'pipe
+                                              :stderr stderr
+                                              :noquery t)))
+               :on-shutdown (lambda (connection)
+                              (jsonrpc-shutdown connection t)
+                              (kill-buffer (jsonrpc-events-buffer connection))
+                              (when (buffer-live-p owner)
+                                (with-current-buffer owner
+                                  (when (eq connection skkls--connection)
+                                    (skkls--stop)))))
+               (if (boundp 'jsonrpc-event-hook)
+                   '(:events-buffer-config (:size 0))
+                 '(:events-buffer-scrollback-size 0))))
+      (unless skkls--connection
+        (skkls--stop)
+        (when-let* ((buffer (get-buffer stderr)))
+          (kill-buffer buffer)))))
+  (jsonrpc-request skkls--connection :initialize
+                   (list :processId (emacs-pid) :rootUri nil
+                         :capabilities (make-hash-table))
+                   :timeout skkls-request-timeout)
+  (jsonrpc-notify skkls--connection :initialized (make-hash-table))
+  skkls--connection)
+
+(defun skkls--editor-context ()
+  "Return the state that ties the SKK session to the current edit."
+  (list (point) (buffer-chars-modified-tick) (point-min) (point-max)))
+
+(defun skkls--handle-actions (actions start)
+  "Apply server ACTIONS as one edit, allowing deletions back to START."
+  (unless (or (vectorp actions) (listp actions))
+    (error "Invalid SKK action list"))
+  (atomic-change-group
+    (mapc
+     (lambda (action)
+       (let* ((command (plist-get action :command))
+              (arguments (plist-get action :arguments))
+              (value (and (vectorp arguments)
+                          (= (length arguments) 1)
+                          (aref arguments 0))))
+         (pcase command
+           ("insert"
+            (unless (stringp value)
+              (error "Invalid SKK insert action"))
+            (insert value))
+           ("delete-backward"
+            (unless (and (natnump value) (<= value (- (point) start)))
+              (error "Invalid SKK backward deletion"))
+            (delete-char (- value)))
+           (_ (error "Unknown SKK action: %S" command)))))
+     actions)))
+
+(defun skkls--input-key (key)
+  "Send printable KEY to the server and apply its response."
+  (let* ((buffer (current-buffer))
+         (window (and (eq (window-buffer) buffer) (selected-window)))
+         (context (skkls--editor-context))
+         (completed nil))
+    (unless (and (process-live-p skkls--process)
+                 (equal context (cdr skkls--context)))
+      (skkls--stop))
+    (let ((start (or (car skkls--context) (point)))
+          connection)
+      (unwind-protect
+          (condition-case err
+              (progn
+                (setq connection (or skkls--connection (skkls--connect)))
+                (let ((actions
+                       (jsonrpc-request connection :workspace/executeCommand
+                                        (list :command "inputKey" :arguments (vector key))
+                                        :timeout skkls-request-timeout)))
+                  (unless (and (buffer-live-p buffer)
+                               (or (null window)
+                                   (and (window-live-p window)
+                                        (eq (window-buffer window) buffer))))
+                    (user-error "SKK input window or buffer closed"))
+                  (with-current-buffer buffer
+                    (unless (and (eq connection skkls--connection)
+                                 (equal context (skkls--editor-context)))
+                      (user-error "SKK input context changed"))
+                    (skkls--handle-actions actions start)
+                    (setq skkls--context (cons start (skkls--editor-context))
+                          completed t))))
+            (jsonrpc-error
+             (user-error "SKK server: %s" (error-message-string err))))
+        (unless completed
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer
+              (when (or (null connection) (eq connection skkls--connection))
+                (skkls--stop)))))))))
 
 (defun skkls-self-insert (arg)
-  "SKKLS version of `self-insert-command'."
+  "Send the last typed character to the SKK server ARG times."
   (interactive "p")
-  (let ((key last-command-event)
-        (server (car (gethash (eglot--current-project)
-                              eglot--servers-by-project))))
-    (when (< 0 arg)
-      (dotimes (i arg)
-        (skkls--handle-actions
-         (eglot-execute server `(:command "inputKey" :arguments [,(char-to-string key)])))))))
+  (unless (characterp last-command-event)
+    (user-error "SKK input requires a character event"))
+  (when (> arg 0)
+    (barf-if-buffer-read-only)
+    (dotimes (_ arg)
+      (skkls--input-key (char-to-string last-command-event)))))
 
+(defun skkls--cancel-input ()
+  "Discard the SKK session when quitting."
+  (when (eq this-command 'keyboard-quit)
+    (skkls--stop)))
+
+;;;###autoload
 (define-minor-mode skkls-mode
-  "Yet another ddskk."
+  "Send printable keys to an SKK language server."
   :lighter " Skkls"
-  :require 'skkls
-  :group 'skkls
-  :keymap (mapcar (lambda (i) (cons (char-to-string i) #'skkls-self-insert))
-                  (number-sequence 33 126)))
+  :keymap (let ((map (make-sparse-keymap)))
+            (dolist (key (number-sequence 32 126))
+              (define-key map (vector key) #'skkls-self-insert))
+            map)
+  (if skkls-mode
+      (progn
+        (add-hook 'kill-buffer-hook #'skkls--stop nil t)
+        (add-hook 'change-major-mode-hook #'skkls--stop nil t)
+        (add-hook 'pre-command-hook #'skkls--cancel-input nil t))
+    (remove-hook 'kill-buffer-hook #'skkls--stop t)
+    (remove-hook 'change-major-mode-hook #'skkls--stop t)
+    (remove-hook 'pre-command-hook #'skkls--cancel-input t)
+    (skkls--stop)))
 
 (provide 'skkls)
 
 ;;; skkls.el ends here
-
