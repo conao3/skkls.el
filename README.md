@@ -34,13 +34,21 @@ Clone this repository and add it to your load path:
 
 Enable the minor mode with `M-x skkls-mode`. Type printable ASCII keys, including space, to send them to the server. The server determines how to convert input and select candidates. Each buffer starts its own session on the first printable key.
 
-When point, buffer text, or narrowing changes between requests, the next key starts a fresh session. `C-g` discards the session and leaves the text already inserted in the buffer. Disabling the mode, changing major modes, or killing the buffer closes the session.
+When point, buffer text, or narrowing changes between requests, the next key starts a fresh session. `C-g` discards the session and leaves the text already inserted in the buffer. Use `M-x skkls-reset-session` to discard the session without disabling the mode. Disabling the mode, changing major modes, or killing the buffer closes the session.
 
 Set the command and its arguments with `M-x customize-option RET skkls-server-command`. For example:
 
 ```elisp
 (setq skkls-server-command '("/path/to/skkls"))
 ```
+
+If your server documents additional options, set `skkls-server-initialization-options` to pass them in the LSP initialize request. For example, a server that accepts a `profile` option can be configured with:
+
+```elisp
+(setq-local skkls-server-initialization-options '(:profile "personal"))
+```
+
+Use a plist or hash table for a JSON object, a vector for an array, or leave the option at `nil` to omit it. Both settings can be buffer-local. After changing either setting, run `M-x skkls-reset-session` to apply it on the next key.
 
 The minor mode manages its connection independently of Eglot, so it can run alongside a programming-language server.
 

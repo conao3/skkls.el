@@ -29,6 +29,7 @@
 ;;; Code:
 
 (require 'jsonrpc)
+(require 'seq)
 
 (defgroup skkls nil
   "SKK input through a language server."
@@ -42,9 +43,17 @@
   "Seconds to wait for a reply from the SKK language server."
   :type 'number)
 
+(defcustom skkls-server-initialization-options nil
+  "Server-specific JSON value to send as LSP initializationOptions.
+Leave this nil to omit the field.  Use a plist or hash table for an
+object and a vector for an array.  Settings apply to new sessions."
+  :type 'sexp)
+
 (defvar-local skkls--connection nil)
 (defvar-local skkls--process nil)
 (defvar-local skkls--context nil)
+(defvar skkls--active-buffers nil
+  "Buffers whose SKK input is in progress on the current call stack.")
 
 (defun skkls--stop ()
   "Close the SKK session for the current buffer."
@@ -73,8 +82,12 @@ Let process callbacks finish before returning or signaling an error."
 
 (defun skkls--connect ()
   "Start an SKK connection for the current buffer."
-  (unless (and (car skkls-server-command)
-               (executable-find (car skkls-server-command)))
+  (unless (and (consp skkls-server-command)
+               (proper-list-p skkls-server-command)
+               (seq-every-p #'stringp skkls-server-command)
+               (not (equal (car skkls-server-command) "")))
+    (user-error "Invalid skkls-server-command: expected a program and optional string arguments"))
+  (unless (executable-find (car skkls-server-command))
     (user-error "SKK server executable not found: %s" (car skkls-server-command)))
   (let* ((owner (current-buffer))
          (name (make-temp-name "skkls-"))
@@ -139,9 +152,33 @@ Let process callbacks finish before returning or signaling an error."
         actions)
        (point)))))
 
+(defun skkls--initialize-params ()
+  "Return the parameters for starting an SKK language server session."
+  (let ((params (list :processId (emacs-pid) :rootUri nil
+                      :capabilities (make-hash-table))))
+    (when skkls-server-initialization-options
+      (setq params (plist-put params :initializationOptions
+                              skkls-server-initialization-options)))
+    params))
+
+(defun skkls--check-context (buffer window context connection)
+  "Check that BUFFER and WINDOW still have CONTEXT and CONNECTION."
+  (unless (and (buffer-live-p buffer)
+               (or (null window)
+                   (and (window-live-p window)
+                        (eq (window-buffer window) buffer))))
+    (user-error "SKK input window or buffer closed"))
+  (with-current-buffer buffer
+    (unless (and (eq connection (bound-and-true-p skkls--connection))
+                 (equal context (skkls--editor-context)))
+      (user-error "SKK input context changed"))))
+
 (defun skkls--input-key (key)
   "Send printable KEY to the server and apply its response."
+  (when (memq (current-buffer) skkls--active-buffers)
+    (user-error "SKK input is already pending in this buffer"))
   (let* ((buffer (current-buffer))
+         (skkls--active-buffers (cons buffer skkls--active-buffers))
          (window (and (eq (window-buffer) buffer) (selected-window)))
          (context (skkls--editor-context))
          (completed nil))
@@ -156,22 +193,14 @@ Let process callbacks finish before returning or signaling an error."
                 (setq connection skkls--connection)
                 (unless connection
                   (setq connection (skkls--connect))
-                  (skkls--request connection :initialize
-                                  (list :processId (emacs-pid) :rootUri nil
-                                        :capabilities (make-hash-table)))
+                  (skkls--request connection :initialize (skkls--initialize-params))
+                  (skkls--check-context buffer window context connection)
                   (jsonrpc-notify connection :initialized (make-hash-table)))
                 (let ((actions
                        (skkls--request connection :workspace/executeCommand
                                        (list :command "inputKey" :arguments (vector key)))))
-                  (unless (and (buffer-live-p buffer)
-                               (or (null window)
-                                   (and (window-live-p window)
-                                        (eq (window-buffer window) buffer))))
-                    (user-error "SKK input window or buffer closed"))
+                  (skkls--check-context buffer window context connection)
                   (with-current-buffer buffer
-                    (unless (and (eq connection (bound-and-true-p skkls--connection))
-                                 (equal context (skkls--editor-context)))
-                      (user-error "SKK input context changed"))
                     (skkls--handle-actions actions start)
                     (setq skkls--context (cons start (skkls--editor-context))
                           completed t))))
@@ -182,6 +211,13 @@ Let process callbacks finish before returning or signaling an error."
             (with-current-buffer buffer
               (when (and connection (eq connection (bound-and-true-p skkls--connection)))
                 (skkls--stop)))))))))
+
+;;;###autoload
+(defun skkls-reset-session ()
+  "Discard the current SKK session without changing buffer text.
+Leave `skkls-mode' enabled so the next printable key starts a new session."
+  (interactive)
+  (skkls--stop))
 
 (defun skkls--cancel-input ()
   "Discard the SKK session when quitting."
@@ -215,8 +251,9 @@ Let process callbacks finish before returning or signaling an error."
     (user-error "SKK input requires a character event"))
   (when (> arg 0)
     (barf-if-buffer-read-only)
-    (dotimes (_ arg)
-      (skkls--input-key (char-to-string last-command-event)))))
+    (let ((key (char-to-string last-command-event)))
+      (dotimes (_ arg)
+        (skkls--input-key key)))))
 
 (defun skkls-unload-function ()
   "Disable SKK input in all buffers before unloading the package."

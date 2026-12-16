@@ -1,5 +1,6 @@
 ;;; skkls-tests.el --- Tests for skkls -*- lexical-binding: t; -*-
 
+(require 'cl-lib)
 (require 'ert)
 (require 'skkls)
 
@@ -253,5 +254,118 @@
         (should-not (process-live-p process))
         (should (eq major-mode 'text-mode))
         (should (equal (buffer-string) ""))))))
+
+(ert-deftest skkls-test-keyboard-and-session-reset ()
+  (skkls-test--with-server
+   (with-temp-buffer
+     (save-window-excursion
+       (switch-to-buffer (current-buffer))
+       (skkls-mode 1)
+       (execute-kbd-macro "k")
+       (let ((process skkls--process))
+         (call-interactively #'skkls-reset-session)
+         (should skkls-mode)
+         (should-not (process-live-p process))
+         (should (equal (buffer-string) "k"))
+         (execute-kbd-macro "aka ")
+         (should (equal (buffer-string) "ka蚊"))
+         (should (process-live-p skkls--process))
+         (should-not (eq process skkls--process)))))))
+
+(ert-deftest skkls-test-initialization-options-are-buffer-local ()
+  (let ((skkls-server-initialization-options nil))
+    (with-temp-buffer
+      (let ((options (make-hash-table :test 'equal)))
+        (puthash "dictionaries" ["辞書" "別"] options)
+        (puthash "enabled" :json-false options)
+        (puthash "version" 2 options)
+        (setq-local skkls-server-initialization-options options))
+      (let ((skkls-server-command
+             (list "python3" skkls-test--server
+                   "--expect-initialization-options"
+                   "{\"dictionaries\":[\"辞書\",\"別\"],\"enabled\":false,\"version\":2}")))
+        (skkls-mode 1)
+        (skkls-test--type "ka ")
+        (should (equal (buffer-string) "蚊"))))
+    (with-temp-buffer
+      (skkls-test--with-server
+       (should-not skkls-server-initialization-options)
+       (skkls-mode 1)
+       (skkls-test--type "a")
+       (should (equal (buffer-string) "a"))))))
+
+(ert-deftest skkls-test-invalid-server-command ()
+  (with-temp-buffer
+    (skkls-mode 1)
+    (dolist (skkls-server-command '(nil 42 ("" "arg") ("python3" 42)
+                                       ("python3" . "arg")))
+      (let ((err (should-error (skkls-test--type "k") :type 'user-error)))
+        (should (string-match-p "Invalid skkls-server-command" (error-message-string err))))
+      (should-not skkls--process)
+      (should-not skkls--connection))
+    (skkls-test--with-server
+     (skkls-test--type "a")
+     (should (equal (buffer-string) "a")))))
+
+(ert-deftest skkls-test-context-checked-before-sending-key ()
+  (skkls-test--with-server
+   (with-temp-buffer
+     (skkls-mode 1)
+     (let ((request (symbol-function 'skkls--request))
+           requested
+           process)
+       (cl-letf (((symbol-function 'skkls--request)
+                  (lambda (connection method params)
+                    (push method requested)
+                    (prog1 (funcall request connection method params)
+                      (when (eq method :initialize)
+                        (setq process skkls--process)
+                        (insert "前"))))))
+         (should-error (skkls-test--type "k") :type 'user-error))
+       (should (equal requested '(:initialize)))
+       (should process)
+       (should-not (process-live-p process))
+       (should (equal (buffer-string) "前")))
+     (skkls-test--type "a")
+     (should (equal (buffer-string) "前a")))))
+
+(ert-deftest skkls-test-reentrant-input-only-blocks-owner ()
+  (skkls-test--with-server
+   (let ((second (generate-new-buffer " *skkls-reentrant*")))
+     (unwind-protect
+         (with-temp-buffer
+           (skkls-mode 1)
+           (skkls-test--type "k")
+           (let ((process skkls--process)
+                 (request (symbol-function 'skkls--request)))
+             (cl-letf (((symbol-function 'skkls--request)
+                        (lambda (connection method params)
+                          (when (and (eq method :workspace/executeCommand)
+                                     (not (eq (current-buffer) second)))
+                            (let ((err (should-error (skkls-test--type "a") :type 'user-error)))
+                              (should (string-match-p "already pending" (error-message-string err))))
+                            (with-current-buffer second
+                              (skkls-mode 1)
+                              (skkls-test--type "a")))
+                          (funcall request connection method params))))
+               (skkls-test--type "a"))
+             (should (eq skkls--process process))
+             (should (equal (buffer-string) "か"))
+             (with-current-buffer second
+               (should (equal (buffer-string) "a")))))
+       (kill-buffer second)))))
+
+(ert-deftest skkls-test-prefix-reuses-the-original-event ()
+  (skkls-test--with-server
+   (with-temp-buffer
+     (skkls-mode 1)
+     (let ((last-command-event ?a)
+           (request (symbol-function 'skkls--request)))
+       (cl-letf (((symbol-function 'skkls--request)
+                  (lambda (connection method params)
+                    (prog1 (funcall request connection method params)
+                      (setq last-command-event ?k)))))
+         (skkls-self-insert 2))
+       (should (equal (buffer-string) "aa"))))))
 
 ;;; skkls-tests.el ends here
