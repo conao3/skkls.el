@@ -52,15 +52,20 @@ object and a vector for an array.  Settings apply to new sessions."
 (defvar-local skkls--connection nil)
 (defvar-local skkls--process nil)
 (defvar-local skkls--context nil)
+(defvar-local skkls--owner nil
+  "Buffer that started the SKK session.
+A cloned buffer inherits this value but does not own the session.")
 (defvar skkls--active-buffers nil
   "Buffers whose SKK input is in progress on the current call stack.")
 
 (defun skkls--stop ()
-  "Close the SKK session for the current buffer."
-  (let ((process skkls--process))
+  "Close the SKK session for the current buffer.
+Forget a session inherited from a cloned buffer without closing it."
+  (let ((process (and (eq skkls--owner (current-buffer)) skkls--process)))
     (setq skkls--connection nil
           skkls--process nil
-          skkls--context nil)
+          skkls--context nil
+          skkls--owner nil)
     (when (process-live-p process)
       (delete-process process))))
 
@@ -92,6 +97,7 @@ Let process callbacks finish before returning or signaling an error."
   (let* ((owner (current-buffer))
          (name (make-temp-name "skkls-"))
          (stderr (format "*%s stderr*" name)))
+    (setq skkls--owner owner)
     (unwind-protect
         (setq skkls--connection
               (apply
@@ -182,7 +188,8 @@ Let process callbacks finish before returning or signaling an error."
          (window (and (eq (window-buffer) buffer) (selected-window)))
          (context (skkls--editor-context))
          (completed nil))
-    (unless (and (process-live-p skkls--process)
+    (unless (and (eq skkls--owner buffer)
+                 (process-live-p skkls--process)
                  (equal context (cdr skkls--context)))
       (skkls--stop))
     (let ((start (or (car skkls--context) (point)))

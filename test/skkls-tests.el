@@ -178,6 +178,46 @@
        (when (buffer-live-p buffer)
          (kill-buffer buffer))))))
 
+(ert-deftest skkls-test-cloned-buffers-own-separate-sessions ()
+  (skkls-test--with-server
+   (dolist (clone-function
+            (list #'clone-buffer
+                  (lambda () (clone-indirect-buffer nil nil))
+                  (lambda ()
+                    (make-indirect-buffer
+                     (current-buffer) (generate-new-buffer-name "skkls-clone") t))))
+     (dolist (action '(kill disable type))
+       (let ((base (generate-new-buffer "skkls-base"))
+             clone)
+         (unwind-protect
+             (with-current-buffer base
+               (skkls-mode 1)
+               (skkls-test--type "k")
+               (let ((process skkls--process))
+                 (setq clone (funcall clone-function))
+                 (with-current-buffer clone
+                   (pcase action
+                     ('disable (skkls-mode -1))
+                     ('type
+                      (skkls-mode 1)
+                      (skkls-test--type "a")
+                      (should (equal (buffer-string) "ka"))
+                      (should (process-live-p skkls--process))
+                      (should-not (eq skkls--process process)))))
+                 (let ((clone-process
+                        (buffer-local-value 'skkls--process clone)))
+                   (kill-buffer clone)
+                   (when (eq action 'type)
+                     (should-not (process-live-p clone-process))))
+                 (should (process-live-p process))
+                 (unless (eq action 'type)
+                   (skkls-test--type "a")
+                   (should (equal (buffer-string) "か"))
+                   (should (eq skkls--process process)))))
+           (when (buffer-live-p clone)
+             (kill-buffer clone))
+           (kill-buffer base)))))))
+
 (ert-deftest skkls-test-unload-closes-all-sessions ()
   (let ((first (generate-new-buffer " *skkls-unload-first*"))
         (second (generate-new-buffer " *skkls-unload-second*"))
