@@ -72,7 +72,8 @@ Forget a session inherited from a cloned buffer without closing it."
 (defun skkls--request (connection method params)
   "Wait for a reply to METHOD with PARAMS on CONNECTION.
 Let process callbacks finish before returning or signaling an error."
-  (let (reply)
+  (let ((process skkls--process)
+        reply)
     (jsonrpc-async-request
      connection method params
      :timeout skkls-request-timeout
@@ -80,7 +81,9 @@ Let process callbacks finish before returning or signaling an error."
      :error-fn (lambda (error) (setq reply (cons nil (plist-get error :message))))
      :timeout-fn (lambda () (setq reply (cons nil "Request timed out"))))
     (while (null reply)
-      (accept-process-output nil 0.01))
+      (accept-process-output process 0.01)
+      ;; Run the timers and sentinels that deliver replies and server exits.
+      (accept-process-output nil (if (process-live-p process) 0 0.01)))
     (if (car reply)
         (cdr reply)
       (user-error "SKK server: %s" (cdr reply)))))
@@ -261,6 +264,8 @@ Leave `skkls-mode' enabled so the next printable key starts a new session."
     (let ((key (char-to-string last-command-event)))
       (dotimes (_ arg)
         (skkls--input-key key)))))
+
+(put 'skkls-self-insert 'delete-selection t)
 
 (defun skkls-unload-function ()
   "Disable SKK input in all buffers before unloading the package."

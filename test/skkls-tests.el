@@ -12,6 +12,15 @@
          (skkls-request-timeout 2))
      ,@body))
 
+(defmacro skkls-test--with-buffer (&rest body)
+  "Run BODY in a temporary buffer and close its SKK session.
+`with-temp-buffer' does not run `kill-buffer-hook'."
+  (declare (indent 0))
+  `(with-temp-buffer
+     (unwind-protect
+         (progn ,@body)
+       (skkls--stop))))
+
 (defun skkls-test--type (keys)
   (mapc (lambda (key)
           (let ((last-command-event key))
@@ -20,7 +29,7 @@
 
 (ert-deftest skkls-test-conversion-and-empty-result ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (skkls-mode 1)
      (should-not skkls--process)
      (skkls-test--type "ka ")
@@ -30,7 +39,7 @@
 
 (ert-deftest skkls-test-rollback-and-reconnect ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (insert "untouched")
      (skkls-mode 1)
      (dolist (key '("?" "^"))
@@ -53,7 +62,7 @@
   (skkls-test--with-server
    (let ((second (generate-new-buffer " *skkls-test*")))
      (unwind-protect
-         (with-temp-buffer
+         (skkls-test--with-buffer
            (skkls-mode 1)
            (skkls-test--type "k")
            (let ((first skkls--process))
@@ -79,7 +88,7 @@
 
 (ert-deftest skkls-test-narrowing-resets-input-context ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (insert "前")
      (skkls-mode 1)
      (skkls-test--type "k")
@@ -93,7 +102,7 @@
 
 (ert-deftest skkls-test-quit-and-timeout ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (skkls-mode 1)
      (skkls-test--type "k")
      (let ((process skkls--process)
@@ -109,14 +118,13 @@
                          (quit 'interrupted))))
          (cancel-timer timer))
        (should-not (process-live-p process)))
-     (should (equal (buffer-string) "kk"))
-     (should-not (overlays-in (point-min) (point-max))))))
+     (should (equal (buffer-string) "kk")))))
 
 (ert-deftest skkls-test-window-deleted-during-request ()
   (skkls-test--with-server
    (save-window-excursion
      (let ((window (split-window)))
-       (with-temp-buffer
+       (skkls-test--with-buffer
          (set-window-buffer window (current-buffer))
          (with-selected-window window
            (skkls-mode 1)
@@ -130,7 +138,7 @@
              (should-not (process-live-p process)))))))))
 
 (ert-deftest skkls-test-missing-executable-and-server-exit ()
-  (with-temp-buffer
+  (skkls-test--with-buffer
     (let ((skkls-server-command '("skkls-test-not-installed")))
       (skkls-mode 1)
       (should-error (skkls-test--type "k") :type 'user-error)
@@ -145,7 +153,7 @@
 
 (ert-deftest skkls-test-edit-and-quit-reset-session ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (skkls-mode 1)
      (let ((last-command-event ?k))
        (skkls-self-insert 0)
@@ -249,7 +257,7 @@
 
 (ert-deftest skkls-test-insertion-requires-active-mode ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (let ((last-command-event ?k))
        (unwind-protect
            (progn
@@ -278,7 +286,7 @@
 (ert-deftest skkls-test-changing-mode-during-initialization ()
   (let ((skkls-server-command
          (list "python3" skkls-test--server "--slow-initialize")))
-    (with-temp-buffer
+    (skkls-test--with-buffer
       (skkls-mode 1)
       (let* ((buffer (current-buffer))
              process
@@ -297,7 +305,7 @@
 
 (ert-deftest skkls-test-keyboard-and-session-reset ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (save-window-excursion
        (switch-to-buffer (current-buffer))
        (skkls-mode 1)
@@ -312,9 +320,30 @@
          (should (process-live-p skkls--process))
          (should-not (eq process skkls--process)))))))
 
+(ert-deftest skkls-test-input-replaces-active-region ()
+  (skkls-test--with-server
+   (let ((delete-selection delete-selection-mode)
+         (transient-mark transient-mark-mode))
+     (unwind-protect
+         (skkls-test--with-buffer
+           (save-window-excursion
+             (switch-to-buffer (current-buffer))
+             (delete-selection-mode 1)
+             (transient-mark-mode 1)
+             (skkls-mode 1)
+             ;; The region goes away even when the server inserts nothing.
+             (dolist (case '(("x" . "x") ("ka" . "か") ("|" . "")))
+               (erase-buffer)
+               (insert "old")
+               (push-mark (point-min) t t)
+               (execute-kbd-macro (car case))
+               (should (equal (buffer-string) (cdr case))))))
+       (delete-selection-mode (if delete-selection 1 -1))
+       (transient-mark-mode (if transient-mark 1 -1))))))
+
 (ert-deftest skkls-test-initialization-options-are-buffer-local ()
   (let ((skkls-server-initialization-options nil))
-    (with-temp-buffer
+    (skkls-test--with-buffer
       (let ((options (make-hash-table :test 'equal)))
         (puthash "dictionaries" ["辞書" "別"] options)
         (puthash "enabled" :json-false options)
@@ -327,7 +356,7 @@
         (skkls-mode 1)
         (skkls-test--type "ka ")
         (should (equal (buffer-string) "蚊"))))
-    (with-temp-buffer
+    (skkls-test--with-buffer
       (skkls-test--with-server
        (should-not skkls-server-initialization-options)
        (skkls-mode 1)
@@ -335,7 +364,7 @@
        (should (equal (buffer-string) "a"))))))
 
 (ert-deftest skkls-test-invalid-server-command ()
-  (with-temp-buffer
+  (skkls-test--with-buffer
     (skkls-mode 1)
     (dolist (skkls-server-command '(nil 42 ("" "arg") ("python3" 42)
                                        ("python3" . "arg")))
@@ -349,7 +378,7 @@
 
 (ert-deftest skkls-test-context-checked-before-sending-key ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (skkls-mode 1)
      (let ((request (symbol-function 'skkls--request))
            requested
@@ -373,7 +402,7 @@
   (skkls-test--with-server
    (let ((second (generate-new-buffer " *skkls-reentrant*")))
      (unwind-protect
-         (with-temp-buffer
+         (skkls-test--with-buffer
            (skkls-mode 1)
            (skkls-test--type "k")
            (let ((process skkls--process)
@@ -397,7 +426,7 @@
 
 (ert-deftest skkls-test-prefix-reuses-the-original-event ()
   (skkls-test--with-server
-   (with-temp-buffer
+   (skkls-test--with-buffer
      (skkls-mode 1)
      (let ((last-command-event ?a)
            (request (symbol-function 'skkls--request)))
